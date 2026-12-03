@@ -16,12 +16,14 @@ Guidance for AI coding agents and contributors. `CLAUDE.md` imports this file, a
 
 ## Commands
 
-Run `python -m unittest discover -s tests` for the operation selection tests; they require PyYAML. Verify integration changes by running the action from a GitHub Actions workflow on a Linux runner (the steps use `sudo` and `apt-get`).
+Run `python -m unittest discover -s tests` for the operation selection tests; they require PyYAML. The same command runs in CI (`.github/workflows/ci.yml`) on every pull request and on pushes to `master`. Verify integration changes by running the action from a GitHub Actions workflow on a Linux runner (the steps use `sudo` and `apt-get`).
 
 ## Structure
 
 - `action.yml`: inputs and the composite steps (validate inputs, install WireGuard, write the WireGuard config to a private temporary directory, start VPN, write the SSH key, an action-owned SSH config (used with `ssh -F` / `scp -F`) and `known_hosts`, optional ping, SSH or SCP, cleanup).
 - `tests/test_operation_selection.py`: input validation and work-step selection tests.
+- `tests/test_forwarding_cleanup.py`: cleanup and IPv4 forwarding restore tests.
+- `.github/workflows/ci.yml`: runs the tests on pull requests and on pushes to `master`.
 - `README.md`: usage, input tables and examples. `README-ja.md`: its Japanese translation.
 
 ## Conventions
