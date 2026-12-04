@@ -160,7 +160,7 @@ secrets:
   SSH_HOST_KEY: "ssh-rsa AAAAB3NzaC1yc2EAAAA... your-host-key"
 ```
 
-`SSH_HOST_KEY` is the server's public host key in `<key-type> <base64-key>` form (the same part as in a `known_hosts` line after the host field, e.g. the output of `ssh-keyscan -t ed25519 <host>` without the leading host name). The action prefixes it with `<ssh-hostname>,<ssh-host-ip>` when writing `~/.ssh/known_hosts`.
+`SSH_HOST_KEY` is the server's public host key in `<key-type> <base64-key>` form (the same part as in a `known_hosts` line after the host field, e.g. the output of `ssh-keyscan -t ed25519 <host>` without the leading host name). The action prefixes it with `<ssh-hostname>,<ssh-host-ip>` when writing `~/.ssh/known_hosts`, or with `[<ssh-hostname>]:<ssh-port>,[<ssh-host-ip>]:<ssh-port>` when `ssh-port` is not 22, which is the form OpenSSH looks up for a non-default port. The generated SSH configuration sets `StrictHostKeyChecking yes`, so a connection to a host whose key does not match is refused.
 
 ### Best Practices
 

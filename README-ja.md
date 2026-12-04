@@ -160,7 +160,7 @@ secrets:
   SSH_HOST_KEY: "ssh-rsa AAAAB3NzaC1yc2EAAAA... your-host-key"
 ```
 
-`SSH_HOST_KEY` はサーバーの公開ホストキーを `<鍵タイプ> <base64 鍵>` の形式で指定します (`known_hosts` の行からホスト名のフィールドを除いた部分で、`ssh-keyscan -t ed25519 <host>` の出力からホスト名を除いたものなど)。アクションは `~/.ssh/known_hosts` への書き込み時に `<ssh-hostname>,<ssh-host-ip>` を先頭に付与します。
+`SSH_HOST_KEY` はサーバーの公開ホストキーを `<鍵タイプ> <base64 鍵>` の形式で指定します (`known_hosts` の行からホスト名のフィールドを除いた部分で、`ssh-keyscan -t ed25519 <host>` の出力からホスト名を除いたものなど)。アクションは `~/.ssh/known_hosts` への書き込み時に `<ssh-hostname>,<ssh-host-ip>` を先頭に付与します。`ssh-port` が 22 以外の場合は、OpenSSH が既定以外のポートで参照する形式の `[<ssh-hostname>]:<ssh-port>,[<ssh-host-ip>]:<ssh-port>` を付与します。生成する SSH 設定では `StrictHostKeyChecking yes` を指定するため、ホストキーが一致しないホストへの接続は拒否されます。
 
 ### ベストプラクティス
 

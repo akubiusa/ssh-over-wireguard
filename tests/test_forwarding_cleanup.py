@@ -44,7 +44,7 @@ class ForwardingCleanupTest(unittest.TestCase):
                     self.assertEqual(outputs["previous-ip-forward"], initial)
                     env.update({
                         "VALIDATION_OUTCOME": "success", "WG_STARTED": "", "SSH_KEY_DIR": "",
-                        "SSH_KNOWN_HOST_ENTRY_ADDED": "", "WG_DIR": outputs["wg-dir"],
+                        "SSH_KNOWN_HOST_ENTRY": "", "WG_DIR": outputs["wg-dir"],
                         "WG_INTERFACE": outputs["wg-interface"],
                         "PREVIOUS_IP_FORWARD": outputs["previous-ip-forward"], "FAIL_ENABLE": "",
                     })

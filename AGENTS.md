@@ -16,14 +16,20 @@ Guidance for AI coding agents and contributors. `CLAUDE.md` imports this file, a
 
 ## Commands
 
-Run `python -m unittest discover -s tests` for the operation selection tests; they require PyYAML. The same command runs in CI (`.github/workflows/ci.yml`) on every pull request and on pushes to `master`. Verify integration changes by running the action from a GitHub Actions workflow on a Linux runner (the steps use `sudo` and `apt-get`).
+Run `python -m unittest discover -s tests` for the unit tests (input validation, work-step selection, cleanup, known_hosts handling, input transport, ShellCheck of every `run` script, and a real SSH/SCP run against an unprivileged `sshd` with disposable keys); they require PyYAML, and the last two need `shellcheck` and `sshd` locally or they are skipped. The same command runs in CI (`.github/workflows/ci.yml`) on every pull request and on pushes to `master`, where `REQUIRE_TOOLS=1` turns a missing `shellcheck` or `sshd` into a failure instead of a skip. Verify integration changes by running the action from a GitHub Actions workflow on a Linux runner (the steps use `sudo` and `apt-get`). The CI `integration` job runs the action end to end against a WireGuard peer and `sshd` in a network namespace.
 
 ## Structure
 
 - `action.yml`: inputs and the composite steps (validate inputs, install WireGuard, write the WireGuard config to a private temporary directory, start VPN, write the SSH key, an action-owned SSH config (used with `ssh -F` / `scp -F`) and `known_hosts`, optional ping, SSH or SCP, cleanup).
 - `tests/test_operation_selection.py`: input validation and work-step selection tests.
 - `tests/test_forwarding_cleanup.py`: cleanup and IPv4 forwarding restore tests.
-- `.github/workflows/ci.yml`: runs the tests on pull requests and on pushes to `master`.
+- `tests/helpers.py`: loads `action.yml`, runs a step script the way the runner does, and skips or fails (with `REQUIRE_TOOLS=1`) when a required tool is missing.
+- `tests/test_action_metadata.py`: metadata checks (no `${{` in `run` scripts, kebab-case inputs, required inputs, step output references, `Cleanup` with `if: always()`).
+- `tests/test_shellcheck.py`: ShellCheck of every `run` script.
+- `tests/test_known_hosts.py`: port-qualified `known_hosts` entries, strict host key checking in the SSH config, and ownership-aware removal.
+- `tests/test_input_transport.py`: inputs reach `ssh` and `scp` as literal arguments.
+- `tests/test_ssh_transport.py`: real SSH and SCP against an unprivileged `sshd` on a non-default port.
+- `.github/workflows/ci.yml`: runs the tests and the WireGuard `integration` job on pull requests and on pushes to `master`.
 - `README.md`: usage, input tables and examples. `README-ja.md`: its Japanese translation.
 
 ## Conventions

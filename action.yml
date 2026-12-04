@@ -269,6 +269,7 @@ runs:
         SSH_HOSTNAME: ${{ inputs.ssh-hostname }}
         SSH_HOST_IP: ${{ inputs.ssh-host-ip }}
         SSH_HOST_KEY: ${{ inputs.ssh-host-key }}
+        SSH_PORT: ${{ inputs.ssh-port }}
       run: |
         # Create SSH directory
         mkdir -p ~/.ssh
@@ -280,13 +281,24 @@ runs:
         echo "ssh-key-dir=$ssh_key_dir" >> "$GITHUB_OUTPUT"
         (umask 077 && printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_key_dir/id_rsa")
 
-        # Add server host key to known_hosts for secure connection
-        # Format: hostname,ip ssh-key-type ssh-key-data
-        # The Cleanup step removes exactly this line.
-        printf '%s,%s %s\n' "$SSH_HOSTNAME" "$SSH_HOST_IP" "$SSH_HOST_KEY" \
-          >> ~/.ssh/known_hosts
-        echo "known-hosts-entry-added=true" >> "$GITHUB_OUTPUT"
+        # OpenSSH looks up non-default ports as [host]:port, using the numeric
+        # port, so leading zeros are dropped.
+        port=$((10#$SSH_PORT))
+        if [ "$port" = 22 ]; then
+          entry="$SSH_HOSTNAME,$SSH_HOST_IP $SSH_HOST_KEY"
+        else
+          entry="[$SSH_HOSTNAME]:$port,[$SSH_HOST_IP]:$port $SSH_HOST_KEY"
+        fi
+
+        # Start the entry on its own line even if the file lacks a final
+        # newline. The Cleanup step removes exactly this entry.
+        touch ~/.ssh/known_hosts
+        if [ -s ~/.ssh/known_hosts ] && [ -n "$(tail -c 1 ~/.ssh/known_hosts)" ]; then
+          printf '\n' >> ~/.ssh/known_hosts
+        fi
+        printf '%s\n' "$entry" >> ~/.ssh/known_hosts
         chmod 600 ~/.ssh/known_hosts
+        echo "known-hosts-entry=$entry" >> "$GITHUB_OUTPUT"
 
     - name: Setup SSH Configuration
       shell: bash
@@ -309,6 +321,7 @@ runs:
           printf '  User %s\n' "$SSH_USER"
           printf '  Port %s\n' "$SSH_PORT"
           printf '  IdentityFile %s\n' "$SSH_KEY_DIR/id_rsa"
+          printf '  StrictHostKeyChecking yes\n'
         } > "$SSH_KEY_DIR/ssh_config")
 
     - name: Test VPN connectivity
@@ -364,10 +377,7 @@ runs:
       if: always()
       env:
         VALIDATION_OUTCOME: ${{ steps.validate-inputs.outcome }}
-        SSH_HOSTNAME: ${{ inputs.ssh-hostname }}
-        SSH_HOST_IP: ${{ inputs.ssh-host-ip }}
-        SSH_HOST_KEY: ${{ inputs.ssh-host-key }}
-        SSH_KNOWN_HOST_ENTRY_ADDED: ${{ steps.setup-ssh-key.outputs.known-hosts-entry-added }}
+        SSH_KNOWN_HOST_ENTRY: ${{ steps.setup-ssh-key.outputs.known-hosts-entry }}
         SSH_KEY_DIR: ${{ steps.setup-ssh-key.outputs.ssh-key-dir }}
         WG_DIR: ${{ steps.setup-wireguard.outputs.wg-dir }}
         WG_INTERFACE: ${{ steps.setup-wireguard.outputs.wg-interface }}
@@ -399,8 +409,7 @@ runs:
           rmdir "$SSH_KEY_DIR" || true
         fi
 
-        if [ "$SSH_KNOWN_HOST_ENTRY_ADDED" = "true" ] && [ -f ~/.ssh/known_hosts ]; then
-            SSH_KNOWN_HOST_ENTRY=$(printf '%s' "$SSH_HOSTNAME,$SSH_HOST_IP $SSH_HOST_KEY")
+        if [ -n "$SSH_KNOWN_HOST_ENTRY" ] && [ -f ~/.ssh/known_hosts ]; then
             export SSH_KNOWN_HOST_ENTRY
             known_hosts_tmp=$(mktemp)
             trap 'rm -f "$known_hosts_tmp"' EXIT
