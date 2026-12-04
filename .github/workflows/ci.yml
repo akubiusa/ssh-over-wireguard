@@ -84,8 +84,17 @@ jobs:
             echo "::add-mask::$line"
           done
           cat "$workdir/client_key.pub" | sudo tee "$peerdir/authorized_keys" > /dev/null
-          printf '%s\n' "$peer_private" | sudo tee "$peerdir/wg_key" > /dev/null
-          sudo chmod 600 "$peerdir/wg_key"
+          sudo tee "$peerdir/wgpeer.conf" > /dev/null <<EOF
+          [Interface]
+          PrivateKey = $peer_private
+          Address = 10.99.0.1/24
+          ListenPort = 51820
+
+          [Peer]
+          PublicKey = $(printf '%s' "$client_private" | wg pubkey)
+          AllowedIPs = 10.99.0.2/32
+          EOF
+          sudo chmod 600 "$peerdir/wgpeer.conf"
           printf 'payload' > "$workdir/upload-source"
 
           sudo ip netns add peer
@@ -97,17 +106,13 @@ jobs:
           sudo ip -n peer link set vpeer up
           sudo ip -n peer link set lo up
 
-          sudo ip -n peer link add wgpeer type wireguard
-          sudo ip netns exec peer wg set wgpeer private-key "$peerdir/wg_key" listen-port 51820 \
-            peer "$(printf '%s' "$client_private" | wg pubkey)" allowed-ips 10.99.0.2/32 || {
-            echo "wg set failed; sudo capabilities:" >&2
-            sudo grep '^Cap' /proc/self/status >&2
-            sudo ls -ld "$peerdir" "$peerdir/wg_key" >&2
-            sudo dmesg 2> /dev/null | grep -i -E 'apparmor|denied' | tail -5 >&2 || true
+          # The runner confines `wg` with AppArmor, which rejects `wg set` reading
+          # a key file; wg-quick is the path the action itself uses.
+          sudo ip netns exec peer wg-quick up "$peerdir/wgpeer.conf" || {
+            echo "wg-quick failed in the peer namespace; AppArmor denials:" >&2
+            sudo dmesg 2> /dev/null | grep -i 'apparmor="DENIED"' | tail -5 >&2 || true
             exit 1
           }
-          sudo ip -n peer addr add 10.99.0.1/24 dev wgpeer
-          sudo ip -n peer link set wgpeer up
 
           sudo tee "$peerdir/sshd_config" > /dev/null <<EOF
           ListenAddress 10.99.0.1
@@ -245,7 +250,7 @@ jobs:
           sudo ip netns del peer || true
           sudo ip link del vhost 2> /dev/null || true
           if [ -n "$PEERDIR" ]; then
-            for file in host_key host_key.pub wg_key authorized_keys sshd_config sshd.pid; do
+            for file in host_key host_key.pub wgpeer.conf authorized_keys sshd_config sshd.pid; do
               sudo rm -f "$PEERDIR/$file"
             done
             sudo rmdir "$PEERDIR" || true
