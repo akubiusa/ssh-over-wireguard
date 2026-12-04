@@ -71,8 +71,6 @@ jobs:
           client_private=$(wg genkey)
           echo "::add-mask::$peer_private"
           echo "::add-mask::$client_private"
-          printf '%s\n' "$peer_private" > "$workdir/peer_wg_key"
-          chmod 600 "$workdir/peer_wg_key"
 
           ssh-keygen -q -t ed25519 -N '' -f "$workdir/host_key"
           ssh-keygen -q -t ed25519 -N '' -f "$workdir/wrong_host_key"
@@ -93,8 +91,11 @@ jobs:
           sudo ip -n peer link set lo up
 
           sudo ip -n peer link add wgpeer type wireguard
-          sudo ip netns exec peer wg set wgpeer private-key "$workdir/peer_wg_key" listen-port 51820 \
-            peer "$(printf '%s' "$client_private" | wg pubkey)" allowed-ips 10.99.0.2/32
+          printf '%s\n' "$peer_private" | sudo ip netns exec peer wg set wgpeer private-key /dev/stdin listen-port 51820 \
+            peer "$(printf '%s' "$client_private" | wg pubkey)" allowed-ips 10.99.0.2/32 || {
+            echo "wg set failed; id: $(id), sudo id: $(sudo id)" >&2
+            exit 1
+          }
           sudo ip -n peer addr add 10.99.0.1/24 dev wgpeer
           sudo ip -n peer link set wgpeer up
 
