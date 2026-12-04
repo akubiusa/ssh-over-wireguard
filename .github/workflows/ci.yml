@@ -72,13 +72,20 @@ jobs:
           echo "::add-mask::$peer_private"
           echo "::add-mask::$client_private"
 
-          ssh-keygen -q -t ed25519 -N '' -f "$workdir/host_key"
+          # Everything the root-owned peer reads lives in a root-owned directory.
+          peerdir=$(sudo mktemp -d)
+          sudo chmod 755 "$peerdir"
+          echo "peerdir=$peerdir" >> "$GITHUB_OUTPUT"
+
+          sudo ssh-keygen -q -t ed25519 -N '' -f "$peerdir/host_key"
           ssh-keygen -q -t ed25519 -N '' -f "$workdir/wrong_host_key"
           ssh-keygen -q -t ed25519 -N '' -f "$workdir/client_key"
           grep -v -- '-----' "$workdir/client_key" | while IFS= read -r line; do
             echo "::add-mask::$line"
           done
-          cp "$workdir/client_key.pub" "$workdir/authorized_keys"
+          cat "$workdir/client_key.pub" | sudo tee "$peerdir/authorized_keys" > /dev/null
+          printf '%s\n' "$peer_private" | sudo tee "$peerdir/wg_key" > /dev/null
+          sudo chmod 600 "$peerdir/wg_key"
           printf 'payload' > "$workdir/upload-source"
 
           sudo ip netns add peer
@@ -91,24 +98,23 @@ jobs:
           sudo ip -n peer link set lo up
 
           sudo ip -n peer link add wgpeer type wireguard
-          printf '%s\n' "$peer_private" | sudo ip netns exec peer wg set wgpeer private-key /dev/stdin listen-port 51820 \
+          sudo ip netns exec peer wg set wgpeer private-key "$peerdir/wg_key" listen-port 51820 \
             peer "$(printf '%s' "$client_private" | wg pubkey)" allowed-ips 10.99.0.2/32 || {
-            echo "wg set failed; id: $(id), sudo id: $(sudo id)" >&2
-            sudo apt-get install -y strace > /dev/null
-            printf '%s\n' "$peer_private" | sudo strace -f -e trace=file -o "$workdir/strace.log" \
-              ip netns exec peer wg set wgpeer private-key /dev/stdin listen-port 51820 || true
-            grep -E 'EACCES|EPERM|wg' "$workdir/strace.log" >&2 || true
+            echo "wg set failed; sudo capabilities:" >&2
+            sudo grep '^Cap' /proc/self/status >&2
+            sudo ls -ld "$peerdir" "$peerdir/wg_key" >&2
+            sudo dmesg 2> /dev/null | grep -i -E 'apparmor|denied' | tail -5 >&2 || true
             exit 1
           }
           sudo ip -n peer addr add 10.99.0.1/24 dev wgpeer
           sudo ip -n peer link set wgpeer up
 
-          cat > "$workdir/sshd_config" <<EOF
+          sudo tee "$peerdir/sshd_config" > /dev/null <<EOF
           ListenAddress 10.99.0.1
           Port 2222
-          HostKey $workdir/host_key
-          AuthorizedKeysFile $workdir/authorized_keys
-          PidFile $workdir/sshd.pid
+          HostKey $peerdir/host_key
+          AuthorizedKeysFile $peerdir/authorized_keys
+          PidFile $peerdir/sshd.pid
           StrictModes no
           UsePAM no
           PasswordAuthentication no
@@ -117,14 +123,14 @@ jobs:
           Subsystem sftp internal-sftp
           EOF
           sudo mkdir -p /run/sshd
-          sudo ip netns exec peer /usr/sbin/sshd -f "$workdir/sshd_config"
+          sudo ip netns exec peer /usr/sbin/sshd -f "$peerdir/sshd_config"
 
           delimiter="EOF_$(openssl rand -hex 8)"
           {
             echo "ssh-user=$USER"
             echo "client-wg-private=$client_private"
             echo "peer-wg-public=$(printf '%s' "$peer_private" | wg pubkey)"
-            echo "host-key=$(cut -d ' ' -f 1,2 "$workdir/host_key.pub")"
+            echo "host-key=$(cut -d ' ' -f 1,2 "$peerdir/host_key.pub")"
             echo "wrong-host-key=$(cut -d ' ' -f 1,2 "$workdir/wrong_host_key.pub")"
             echo "ssh-private-key<<$delimiter"
             cat "$workdir/client_key"
@@ -231,10 +237,16 @@ jobs:
       - name: Tear down the network namespace
         if: always()
         env:
-          WORKDIR: ${{ steps.peer.outputs.workdir }}
+          PEERDIR: ${{ steps.peer.outputs.peerdir }}
         run: |
-          if [ -n "$WORKDIR" ] && [ -f "$WORKDIR/sshd.pid" ]; then
-            sudo kill "$(cat "$WORKDIR/sshd.pid")" || true
+          if [ -n "$PEERDIR" ] && sudo test -f "$PEERDIR/sshd.pid"; then
+            sudo kill "$(sudo cat "$PEERDIR/sshd.pid")" || true
           fi
           sudo ip netns del peer || true
           sudo ip link del vhost 2> /dev/null || true
+          if [ -n "$PEERDIR" ]; then
+            for file in host_key host_key.pub wg_key authorized_keys sshd_config sshd.pid; do
+              sudo rm -f "$PEERDIR/$file"
+            done
+            sudo rmdir "$PEERDIR" || true
+          fi
