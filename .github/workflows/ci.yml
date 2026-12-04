@@ -94,6 +94,10 @@ jobs:
           printf '%s\n' "$peer_private" | sudo ip netns exec peer wg set wgpeer private-key /dev/stdin listen-port 51820 \
             peer "$(printf '%s' "$client_private" | wg pubkey)" allowed-ips 10.99.0.2/32 || {
             echo "wg set failed; id: $(id), sudo id: $(sudo id)" >&2
+            sudo apt-get install -y strace > /dev/null
+            printf '%s\n' "$peer_private" | sudo strace -f -e trace=file -o "$workdir/strace.log" \
+              ip netns exec peer wg set wgpeer private-key /dev/stdin listen-port 51820 || true
+            grep -E 'EACCES|EPERM|wg' "$workdir/strace.log" >&2 || true
             exit 1
           }
           sudo ip -n peer addr add 10.99.0.1/24 dev wgpeer
