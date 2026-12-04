@@ -58,6 +58,10 @@ class OperationSelectionTest(unittest.TestCase):
             ("SSH", "upload", "file", "file"),
             ("scp", "uplod", "file", "file"),
             ("scp", "UPLOAD", "file", "file"),
+            ("scp", "Upload", "file", "file"),
+            ("scp", " upload", "file", "file"),
+            ("ssh ", "upload", "file", "file"),
+            ("", "upload", "file", "file"),
             ("scp", "upload", "", "file"),
             ("scp", "download", "file", ""),
         ]:

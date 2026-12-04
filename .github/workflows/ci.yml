@@ -25,4 +25,247 @@ jobs:
       - name: Install test dependency
         run: python -m pip install PyYAML==6.0.3
       - name: Run tests
+        env:
+          REQUIRE_TOOLS: "1"
         run: python -m unittest discover -s tests
+
+  # Runs the action end to end against a WireGuard peer and an sshd that live in
+  # a network namespace, using keys generated for this run only.
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Verify runner prerequisites
+        run: |
+          for tool in sudo ip ssh-keygen sysctl; do
+            command -v "$tool" > /dev/null || { echo "Missing tool: $tool" >&2; exit 1; }
+          done
+          sudo apt-get update
+          sudo apt-get install -y wireguard-tools openssh-server
+          command -v resolvconf > /dev/null || sudo apt-get install -y resolvconf
+          sudo ip link add wgprobe type wireguard
+          sudo ip link del wgprobe
+          if ip -4 route show | grep -E '(^|[^0-9])10\.(200|99)\.0\.'; then
+            echo "The test networks 10.200.0.0/24 or 10.99.0.0/24 overlap a runner route" >&2
+            exit 1
+          fi
+
+      - name: Record initial state
+        id: initial
+        run: echo "ip-forward=$(sysctl -n net.ipv4.ip_forward)" >> "$GITHUB_OUTPUT"
+
+      - name: Create WireGuard peer and sshd in a network namespace
+        id: peer
+        run: |
+          workdir=$(mktemp -d)
+          echo "workdir=$workdir" >> "$GITHUB_OUTPUT"
+
+          peer_private=$(wg genkey)
+          client_private=$(wg genkey)
+          echo "::add-mask::$peer_private"
+          echo "::add-mask::$client_private"
+
+          # Everything the root-owned peer reads lives in a root-owned directory.
+          peerdir=$(sudo mktemp -d)
+          sudo chmod 755 "$peerdir"
+          echo "peerdir=$peerdir" >> "$GITHUB_OUTPUT"
+
+          sudo ssh-keygen -q -t ed25519 -N '' -f "$peerdir/host_key"
+          ssh-keygen -q -t ed25519 -N '' -f "$workdir/wrong_host_key"
+          ssh-keygen -q -t ed25519 -N '' -f "$workdir/client_key"
+          grep -v -- '-----' "$workdir/client_key" | while IFS= read -r line; do
+            echo "::add-mask::$line"
+          done
+          cat "$workdir/client_key.pub" | sudo tee "$peerdir/authorized_keys" > /dev/null
+          # The peer fixture config lives in /etc/wireguard next to the action's
+          # own wgsow* configs, which lets the assertions below show that the
+          # action removes only what it created.
+          sudo test ! -e /etc/wireguard/wgpeer.conf
+          sudo mkdir -p /etc/wireguard
+          sudo install -m 600 /dev/null /etc/wireguard/wgpeer.conf
+          sudo tee /etc/wireguard/wgpeer.conf > /dev/null <<EOF
+          [Interface]
+          PrivateKey = $peer_private
+          Address = 10.99.0.1/24
+          ListenPort = 51820
+
+          [Peer]
+          PublicKey = $(printf '%s' "$client_private" | wg pubkey)
+          AllowedIPs = 10.99.0.2/32
+          EOF
+          printf 'payload' > "$workdir/upload-source"
+
+          sudo ip netns add peer
+          sudo ip link add vhost type veth peer name vpeer
+          sudo ip link set vpeer netns peer
+          sudo ip addr add 10.200.0.1/24 dev vhost
+          sudo ip link set vhost up
+          sudo ip -n peer addr add 10.200.0.2/24 dev vpeer
+          sudo ip -n peer link set vpeer up
+          sudo ip -n peer link set lo up
+
+          sudo ip netns exec peer wg-quick up wgpeer || {
+            echo "wg-quick failed in the peer namespace; AppArmor denials:" >&2
+            sudo dmesg 2> /dev/null | grep -i 'apparmor="DENIED"' | tail -5 >&2 || true
+            exit 1
+          }
+
+          sudo tee "$peerdir/sshd_config" > /dev/null <<EOF
+          ListenAddress 10.99.0.1
+          Port 2222
+          HostKey $peerdir/host_key
+          AuthorizedKeysFile $peerdir/authorized_keys
+          PidFile $peerdir/sshd.pid
+          StrictModes no
+          UsePAM yes
+          LogLevel DEBUG1
+          PasswordAuthentication no
+          PubkeyAuthentication yes
+          AllowUsers $USER
+          Subsystem sftp internal-sftp
+          EOF
+          sudo mkdir -p /run/sshd
+          sudo ip netns exec peer /usr/sbin/sshd -E "$peerdir/sshd.log" -f "$peerdir/sshd_config"
+
+          delimiter="EOF_$(openssl rand -hex 8)"
+          {
+            echo "ssh-user=$USER"
+            echo "client-wg-private=$client_private"
+            echo "peer-wg-public=$(printf '%s' "$peer_private" | wg pubkey)"
+            echo "host-key=$(cut -d ' ' -f 1,2 "$peerdir/host_key.pub")"
+            echo "wrong-host-key=$(cut -d ' ' -f 1,2 "$workdir/wrong_host_key.pub")"
+            echo "ssh-private-key<<$delimiter"
+            cat "$workdir/client_key"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: SSH command over WireGuard
+        uses: ./
+        with:
+          command: touch '${{ steps.peer.outputs.workdir }}/ssh-marker'
+          wireguard-private-key: ${{ steps.peer.outputs.client-wg-private }}
+          wireguard-address: 10.99.0.2/24
+          wireguard-peer-public-key: ${{ steps.peer.outputs.peer-wg-public }}
+          wireguard-endpoint: 10.200.0.2:51820
+          wireguard-allowed-ips: 10.99.0.1/32
+          ssh-private-key: ${{ steps.peer.outputs.ssh-private-key }}
+          ssh-user: ${{ steps.peer.outputs.ssh-user }}
+          ssh-hostname: peer
+          ssh-host-ip: 10.99.0.1
+          ssh-host-key: ${{ steps.peer.outputs.host-key }}
+          ssh-port: '2222'
+
+      - name: SCP upload over WireGuard
+        uses: ./
+        with:
+          operation: scp
+          scp-direction: upload
+          scp-source: ${{ steps.peer.outputs.workdir }}/upload-source
+          scp-destination: ${{ steps.peer.outputs.workdir }}/uploaded
+          wireguard-private-key: ${{ steps.peer.outputs.client-wg-private }}
+          wireguard-address: 10.99.0.2/24
+          wireguard-peer-public-key: ${{ steps.peer.outputs.peer-wg-public }}
+          wireguard-endpoint: 10.200.0.2:51820
+          wireguard-allowed-ips: 10.99.0.1/32
+          ssh-private-key: ${{ steps.peer.outputs.ssh-private-key }}
+          ssh-user: ${{ steps.peer.outputs.ssh-user }}
+          ssh-hostname: peer
+          ssh-host-ip: 10.99.0.1
+          ssh-host-key: ${{ steps.peer.outputs.host-key }}
+          ssh-port: '2222'
+
+      - name: SCP download over WireGuard
+        uses: ./
+        with:
+          operation: scp
+          scp-direction: download
+          scp-source: ${{ steps.peer.outputs.workdir }}/uploaded
+          scp-destination: ${{ steps.peer.outputs.workdir }}/downloaded
+          wireguard-private-key: ${{ steps.peer.outputs.client-wg-private }}
+          wireguard-address: 10.99.0.2/24
+          wireguard-peer-public-key: ${{ steps.peer.outputs.peer-wg-public }}
+          wireguard-endpoint: 10.200.0.2:51820
+          wireguard-allowed-ips: 10.99.0.1/32
+          ssh-private-key: ${{ steps.peer.outputs.ssh-private-key }}
+          ssh-user: ${{ steps.peer.outputs.ssh-user }}
+          ssh-hostname: peer
+          ssh-host-ip: 10.99.0.1
+          ssh-host-key: ${{ steps.peer.outputs.host-key }}
+          ssh-port: '2222'
+
+      - name: SSH with a wrong host key (expected to fail)
+        id: wrong-host-key
+        continue-on-error: true
+        uses: ./
+        with:
+          command: touch '${{ steps.peer.outputs.workdir }}/wrong-key-marker'
+          wireguard-private-key: ${{ steps.peer.outputs.client-wg-private }}
+          wireguard-address: 10.99.0.2/24
+          wireguard-peer-public-key: ${{ steps.peer.outputs.peer-wg-public }}
+          wireguard-endpoint: 10.200.0.2:51820
+          wireguard-allowed-ips: 10.99.0.1/32
+          ssh-private-key: ${{ steps.peer.outputs.ssh-private-key }}
+          ssh-user: ${{ steps.peer.outputs.ssh-user }}
+          ssh-hostname: peer
+          ssh-host-ip: 10.99.0.1
+          ssh-host-key: ${{ steps.peer.outputs.wrong-host-key }}
+          ssh-port: '2222'
+
+      - name: Show the peer sshd log
+        if: failure()
+        env:
+          PEERDIR: ${{ steps.peer.outputs.peerdir }}
+        run: sudo tail -n 60 "$PEERDIR/sshd.log" || true
+
+      - name: Assert results and cleanup
+        if: always()
+        env:
+          WORKDIR: ${{ steps.peer.outputs.workdir }}
+          INITIAL_IP_FORWARD: ${{ steps.initial.outputs.ip-forward }}
+          WRONG_KEY_OUTCOME: ${{ steps.wrong-host-key.outcome }}
+        run: |
+          fail() { echo "Assertion failed: $1" >&2; exit 1; }
+
+          [ "$WRONG_KEY_OUTCOME" = "failure" ] || fail "a wrong host key was not rejected (outcome: $WRONG_KEY_OUTCOME)"
+          [ ! -e "$WORKDIR/wrong-key-marker" ] || fail "the command ran despite a wrong host key"
+          [ -e "$WORKDIR/ssh-marker" ] || fail "the SSH command did not run"
+          [ "$(cat "$WORKDIR/uploaded")" = "payload" ] || fail "SCP upload content mismatch"
+          [ "$(cat "$WORKDIR/downloaded")" = "payload" ] || fail "SCP download content mismatch"
+
+          if ip -o link show | grep -q 'wgsow'; then
+            fail "a wgsow WireGuard interface was left behind"
+          fi
+          if [ -f ~/.ssh/known_hosts ] && grep -F '10.99.0.1' ~/.ssh/known_hosts; then
+            fail "known_hosts still has an entry for the test host"
+          fi
+          leftovers=$(find /tmp -maxdepth 2 \( -name id_rsa -o -name ssh_config \) 2> /dev/null || true)
+          [ -z "$leftovers" ] || fail "temporary files were left behind: $leftovers"
+          leftovers=$(sudo find /etc/wireguard -maxdepth 1 -name 'wgsow*.conf')
+          [ -z "$leftovers" ] || fail "WireGuard configs were left behind: $leftovers"
+          sudo test -f /etc/wireguard/wgpeer.conf || fail "the action removed a WireGuard config it did not create"
+          [ "$(sysctl -n net.ipv4.ip_forward)" = "$INITIAL_IP_FORWARD" ] || fail "net.ipv4.ip_forward was not restored"
+
+      - name: Tear down the network namespace
+        if: always()
+        env:
+          PEERDIR: ${{ steps.peer.outputs.peerdir }}
+        run: |
+          if [ -n "$PEERDIR" ] && sudo test -f "$PEERDIR/sshd.pid"; then
+            sudo kill "$(sudo cat "$PEERDIR/sshd.pid")" || true
+          fi
+          sudo ip netns del peer || true
+          sudo ip link del vhost 2> /dev/null || true
+          if [ -n "$PEERDIR" ]; then
+            for file in host_key host_key.pub authorized_keys sshd_config sshd.pid sshd.log; do
+              sudo rm -f "$PEERDIR/$file"
+            done
+            sudo rmdir "$PEERDIR" || true
+          fi
+          sudo rm -f /etc/wireguard/wgpeer.conf

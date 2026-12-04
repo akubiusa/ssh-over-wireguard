@@ -11,7 +11,7 @@ A Japanese translation is available in [README-ja.md](README-ja.md).
 - 📁 **SCP File Transfer**: Upload and download files securely via SCP
 - 🔍 **Connectivity Testing**: Optional ping test to verify VPN connectivity
 - 🛡️ **Security Features**: Host key verification, proper permission handling
-- 🧹 **Automatic Cleanup**: Tears down the VPN and removes the WireGuard configuration, SSH private key, SSH configuration, and host key entry added by the action, even on failure. Existing WireGuard and SSH configuration on the runner (`/etc/wireguard/`, `~/.ssh/config`) is neither modified nor removed
+- 🧹 **Automatic Cleanup**: Tears down the VPN and removes the WireGuard configuration, SSH private key, SSH configuration, and host key entry added by the action, even on failure. The WireGuard configuration is a uniquely named `wgsow<hex>.conf` created exclusively in `/etc/wireguard/` (the runner's AppArmor profiles only let `wg` and `wg-quick` read configuration there), and only that file is removed. Existing files in `/etc/wireguard/` and `~/.ssh/config` are neither modified nor removed
 
 ## Usage
 
@@ -160,7 +160,7 @@ secrets:
   SSH_HOST_KEY: "ssh-rsa AAAAB3NzaC1yc2EAAAA... your-host-key"
 ```
 
-`SSH_HOST_KEY` is the server's public host key in `<key-type> <base64-key>` form (the same part as in a `known_hosts` line after the host field, e.g. the output of `ssh-keyscan -t ed25519 <host>` without the leading host name). The action prefixes it with `<ssh-hostname>,<ssh-host-ip>` when writing `~/.ssh/known_hosts`.
+`SSH_HOST_KEY` is the server's public host key in `<key-type> <base64-key>` form (the same part as in a `known_hosts` line after the host field, e.g. the output of `ssh-keyscan -t ed25519 <host>` without the leading host name). The action prefixes it with `<ssh-hostname>,<ssh-host-ip>` when writing `~/.ssh/known_hosts`, or with `[<ssh-hostname>]:<ssh-port>,[<ssh-host-ip>]:<ssh-port>` when `ssh-port` is not 22, which is the form OpenSSH looks up for a non-default port. The generated SSH configuration sets `StrictHostKeyChecking yes`, so a connection to a host whose key does not match is refused.
 
 ### Best Practices
 

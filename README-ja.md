@@ -11,7 +11,7 @@ WireGuard VPN 経由でリモートサーバーに安全な暗号化接続を確
 - 📁 **SCP ファイル転送**: SCP を使用してファイルを安全にアップロード・ダウンロード
 - 🔍 **接続テスト**: VPN 接続を確認するためのオプションの ping テスト
 - 🛡️ **セキュリティ機能**: ホストキー検証、適切な権限処理
-- 🧹 **自動クリーンアップ**: 失敗時も VPN を切断し、WireGuard 設定、SSH 秘密鍵、SSH 設定、およびアクションが追加したホストキーのエントリを削除。ランナー上の既存の WireGuard 設定や SSH 設定 (`/etc/wireguard/`、`~/.ssh/config`) は変更も削除もしません
+- 🧹 **自動クリーンアップ**: 失敗時も VPN を切断し、WireGuard 設定、SSH 秘密鍵、SSH 設定、およびアクションが追加したホストキーのエントリを削除。WireGuard 設定は `/etc/wireguard/` に排他的に作成する一意な名前の `wgsow<hex>.conf` で (ランナーの AppArmor プロファイルが `wg` と `wg-quick` に設定の読み取りを許可するのがこの場所だけのため)、削除するのもそのファイルだけです。`/etc/wireguard/` 内の既存ファイルと `~/.ssh/config` は変更も削除もしません
 
 ## 使用方法
 
@@ -160,7 +160,7 @@ secrets:
   SSH_HOST_KEY: "ssh-rsa AAAAB3NzaC1yc2EAAAA... your-host-key"
 ```
 
-`SSH_HOST_KEY` はサーバーの公開ホストキーを `<鍵タイプ> <base64 鍵>` の形式で指定します (`known_hosts` の行からホスト名のフィールドを除いた部分で、`ssh-keyscan -t ed25519 <host>` の出力からホスト名を除いたものなど)。アクションは `~/.ssh/known_hosts` への書き込み時に `<ssh-hostname>,<ssh-host-ip>` を先頭に付与します。
+`SSH_HOST_KEY` はサーバーの公開ホストキーを `<鍵タイプ> <base64 鍵>` の形式で指定します (`known_hosts` の行からホスト名のフィールドを除いた部分で、`ssh-keyscan -t ed25519 <host>` の出力からホスト名を除いたものなど)。アクションは `~/.ssh/known_hosts` への書き込み時に `<ssh-hostname>,<ssh-host-ip>` を先頭に付与します。`ssh-port` が 22 以外の場合は、OpenSSH が既定以外のポートで参照する形式の `[<ssh-hostname>]:<ssh-port>,[<ssh-host-ip>]:<ssh-port>` を付与します。生成する SSH 設定では `StrictHostKeyChecking yes` を指定するため、ホストキーが一致しないホストへの接続は拒否されます。
 
 ### ベストプラクティス
 
