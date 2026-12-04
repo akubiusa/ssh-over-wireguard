@@ -206,19 +206,24 @@ runs:
         WG_PRESHARED_KEY: ${{ inputs.wireguard-preshared-key }}
         WG_ENDPOINT: ${{ inputs.wireguard-endpoint }}
         WG_ALLOWED_IPS: ${{ inputs.wireguard-allowed-ips }}
+        WG_CONFIG_DIR: /etc/wireguard
       run: |
-        # Use an action-owned private directory and a unique interface name so
-        # a preexisting wg0 or /etc/wireguard/wg0.conf is never touched. The
-        # outputs are written first so Cleanup can remove the directory even
-        # if a later command fails.
-        wg_dir=$(umask 077 && mktemp -d)
+        # The runner's AppArmor profiles for wg and wg-quick only allow reading
+        # configuration under /etc/wireguard, so the config goes there under a
+        # name unique to this invocation. It is created exclusively (an
+        # existing file is never overwritten) and its path is recorded only
+        # after that succeeded, so Cleanup never removes a file it did not
+        # create.
         wg_interface="wgsow$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-        echo "wg-dir=$wg_dir" >> "$GITHUB_OUTPUT"
+        wg_config="$WG_CONFIG_DIR/$wg_interface.conf"
+        sudo mkdir -p -m 700 "$WG_CONFIG_DIR"
+        sudo bash -c 'set -C && umask 077 && : > "$1"' _ "$wg_config"
         echo "wg-interface=$wg_interface" >> "$GITHUB_OUTPUT"
+        echo "wg-config=$wg_config" >> "$GITHUB_OUTPUT"
 
-        # Create WireGuard configuration file. Values are written with
-        # printf so they are data, never shell syntax.
-        (umask 077 && {
+        # Write the configuration. Values are written with printf so they are
+        # data, never shell syntax.
+        {
           printf '[Interface]\n'
           printf 'PrivateKey = %s\n' "$WG_PRIVATE_KEY"
           printf 'Address = %s\n' "$WG_ADDRESS"
@@ -232,7 +237,7 @@ runs:
           printf 'Endpoint = %s\n' "$WG_ENDPOINT"
           printf 'AllowedIPs = %s\n' "$WG_ALLOWED_IPS"
           printf 'PersistentKeepalive = 25\n'
-        } > "$wg_dir/$wg_interface.conf")
+        } | sudo tee "$wg_config" > /dev/null
 
         previous_ip_forward=$(sysctl -n net.ipv4.ip_forward)
         case "$previous_ip_forward" in
@@ -246,13 +251,13 @@ runs:
       id: start-wireguard
       shell: bash
       env:
-        WG_DIR: ${{ steps.setup-wireguard.outputs.wg-dir }}
+        WG_CONFIG: ${{ steps.setup-wireguard.outputs.wg-config }}
         WG_INTERFACE: ${{ steps.setup-wireguard.outputs.wg-interface }}
       run: |
         # Start WireGuard interface. wg-quick refuses to touch an interface
         # that already exists and removes it again if bringing it up fails,
         # so wg-started is only set once this invocation owns the interface.
-        sudo wg-quick up "$WG_DIR/$WG_INTERFACE.conf"
+        sudo wg-quick up "$WG_CONFIG"
         echo "wg-started=true" >> "$GITHUB_OUTPUT"
 
         # Show WireGuard status
@@ -379,8 +384,8 @@ runs:
         VALIDATION_OUTCOME: ${{ steps.validate-inputs.outcome }}
         SSH_KNOWN_HOST_ENTRY: ${{ steps.setup-ssh-key.outputs.known-hosts-entry }}
         SSH_KEY_DIR: ${{ steps.setup-ssh-key.outputs.ssh-key-dir }}
-        WG_DIR: ${{ steps.setup-wireguard.outputs.wg-dir }}
-        WG_INTERFACE: ${{ steps.setup-wireguard.outputs.wg-interface }}
+        WG_CONFIG: ${{ steps.setup-wireguard.outputs.wg-config }}
+        WG_CONFIG_DIR: /etc/wireguard
         WG_STARTED: ${{ steps.start-wireguard.outputs.wg-started }}
         PREVIOUS_IP_FORWARD: ${{ steps.setup-wireguard.outputs.previous-ip-forward }}
       run: |
@@ -388,19 +393,30 @@ runs:
           exit 0
         fi
 
-        # Remove only what this invocation created. Stop the WireGuard
-        # interface only if this invocation brought it up, and do it before
-        # removing its config file.
-        if [ "$WG_STARTED" = "true" ]; then
-          sudo wg-quick down "$WG_DIR/$WG_INTERFACE.conf" || true
+        # Remove only what this invocation created. The config path must be
+        # exactly a file of the shape Setup WireGuard configuration creates;
+        # anything else under /etc/wireguard is never touched. Stop the
+        # WireGuard interface only if this invocation brought it up, and do it
+        # before removing its config file.
+        cleanup_failed=false
+        wg_config_valid=false
+        if [ -n "$WG_CONFIG" ]; then
+          case "$WG_CONFIG" in
+            "$WG_CONFIG_DIR"/wgsow[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].conf)
+              wg_config_valid=true ;;
+            *)
+              echo "Error: refusing to use unexpected WireGuard config path" >&2
+              cleanup_failed=true ;;
+          esac
         fi
-        restore_failed=false
+        if [ "$WG_STARTED" = "true" ] && [ "$wg_config_valid" = "true" ]; then
+          sudo wg-quick down "$WG_CONFIG" || true
+        fi
         if [ -n "$PREVIOUS_IP_FORWARD" ]; then
-          sudo sysctl -w "net.ipv4.ip_forward=$PREVIOUS_IP_FORWARD" || restore_failed=true
+          sudo sysctl -w "net.ipv4.ip_forward=$PREVIOUS_IP_FORWARD" || cleanup_failed=true
         fi
-        if [ -n "$WG_DIR" ]; then
-          rm -f "$WG_DIR/$WG_INTERFACE.conf"
-          rmdir "$WG_DIR" || true
+        if [ "$wg_config_valid" = "true" ]; then
+          sudo rm -f "$WG_CONFIG"
         fi
 
         # Remove SSH key, SSH config and their private directory
@@ -429,6 +445,6 @@ runs:
             cat "$known_hosts_tmp" > ~/.ssh/known_hosts
         fi
 
-        if [ "$restore_failed" = "true" ]; then
+        if [ "$cleanup_failed" = "true" ]; then
           exit 1
         fi

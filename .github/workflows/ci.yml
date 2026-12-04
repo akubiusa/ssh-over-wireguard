@@ -84,8 +84,9 @@ jobs:
             echo "::add-mask::$line"
           done
           cat "$workdir/client_key.pub" | sudo tee "$peerdir/authorized_keys" > /dev/null
-          # The runner's AppArmor profiles only let wg and wg-quick read
-          # configuration under /etc/wireguard, so the peer fixture lives there.
+          # The peer fixture config lives in /etc/wireguard next to the action's
+          # own wgsow* configs, which lets the assertions below show that the
+          # action removes only what it created.
           sudo test ! -e /etc/wireguard/wgpeer.conf
           sudo mkdir -p /etc/wireguard
           sudo install -m 600 /dev/null /etc/wireguard/wgpeer.conf
@@ -237,8 +238,11 @@ jobs:
           if [ -f ~/.ssh/known_hosts ] && grep -F '10.99.0.1' ~/.ssh/known_hosts; then
             fail "known_hosts still has an entry for the test host"
           fi
-          leftovers=$(find /tmp -maxdepth 2 \( -name id_rsa -o -name ssh_config -o -name 'wgsow*.conf' \) 2> /dev/null)
+          leftovers=$(find /tmp -maxdepth 2 \( -name id_rsa -o -name ssh_config \) 2> /dev/null)
           [ -z "$leftovers" ] || fail "temporary files were left behind: $leftovers"
+          leftovers=$(sudo find /etc/wireguard -maxdepth 1 -name 'wgsow*.conf')
+          [ -z "$leftovers" ] || fail "WireGuard configs were left behind: $leftovers"
+          sudo test -f /etc/wireguard/wgpeer.conf || fail "the action removed a WireGuard config it did not create"
           [ "$(sysctl -n net.ipv4.ip_forward)" = "$INITIAL_IP_FORWARD" ] || fail "net.ipv4.ip_forward was not restored"
 
       - name: Tear down the network namespace

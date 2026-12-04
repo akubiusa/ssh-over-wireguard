@@ -31,7 +31,7 @@ class ForwardingCleanupTest(unittest.TestCase):
                     output = root / "output"
                     env = os.environ | {
                         "PATH": f"{root}:{os.environ['PATH']}", "STATE": str(root / "state"),
-                        "GITHUB_OUTPUT": str(output), "TMPDIR": tmp,
+                        "GITHUB_OUTPUT": str(output), "TMPDIR": tmp, "WG_CONFIG_DIR": str(root / "wireguard"),
                         "FAIL_ENABLE": "1" if fail_enable else "",
                         **{key: "test" for key in (
                             "WG_PRIVATE_KEY", "WG_ADDRESS", "WG_DNS", "WG_PEER_PUBLIC_KEY",
@@ -44,14 +44,13 @@ class ForwardingCleanupTest(unittest.TestCase):
                     self.assertEqual(outputs["previous-ip-forward"], initial)
                     env.update({
                         "VALIDATION_OUTCOME": "success", "WG_STARTED": "", "SSH_KEY_DIR": "",
-                        "SSH_KNOWN_HOST_ENTRY": "", "WG_DIR": outputs["wg-dir"],
-                        "WG_INTERFACE": outputs["wg-interface"],
+                        "SSH_KNOWN_HOST_ENTRY": "", "WG_CONFIG": outputs["wg-config"],
                         "PREVIOUS_IP_FORWARD": outputs["previous-ip-forward"], "FAIL_ENABLE": "",
                     })
                     cleanup = subprocess.run(["bash", "-e", "-c", STEPS["Cleanup"]["run"]], env=env, capture_output=True, text=True)
                     self.assertEqual(cleanup.returncode, 0, cleanup.stderr)
                     self.assertEqual((root / "state").read_text(), initial)
-                    self.assertFalse(Path(outputs["wg-dir"]).exists())
+                    self.assertFalse(Path(outputs["wg-config"]).exists())
 
     def test_setup_does_not_modify_sysctl_configuration(self):
         script = STEPS["Setup WireGuard configuration"]["run"]

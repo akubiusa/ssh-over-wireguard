@@ -12,7 +12,7 @@ Guidance for AI coding agents and contributors. `CLAUDE.md` imports this file, a
 
 ## Overview
 
-`book000/ssh-over-wireguard` is a GitHub composite action. It brings up a WireGuard tunnel on the runner (`wg-quick up` on a uniquely named interface, configured from a private temporary directory), then runs an SSH command or an SCP transfer over it, and tears everything down in a final `if: always()` step. There is no application source code: all logic is Bash in `runs.steps` of `action.yml`.
+`book000/ssh-over-wireguard` is a GitHub composite action. It brings up a WireGuard tunnel on the runner (`wg-quick up` on a uniquely named interface, configured from a uniquely named file in `/etc/wireguard`), then runs an SSH command or an SCP transfer over it, and tears everything down in a final `if: always()` step. There is no application source code: all logic is Bash in `runs.steps` of `action.yml`.
 
 ## Commands
 
@@ -20,9 +20,10 @@ Run `python -m unittest discover -s tests` for the unit tests (input validation,
 
 ## Structure
 
-- `action.yml`: inputs and the composite steps (validate inputs, install WireGuard, write the WireGuard config to a private temporary directory, start VPN, write the SSH key, an action-owned SSH config (used with `ssh -F` / `scp -F`) and `known_hosts`, optional ping, SSH or SCP, cleanup).
+- `action.yml`: inputs and the composite steps (validate inputs, install WireGuard, write the WireGuard config to a uniquely named file in `/etc/wireguard`, start VPN, write the SSH key, an action-owned SSH config (used with `ssh -F` / `scp -F`) and `known_hosts`, optional ping, SSH or SCP, cleanup).
 - `tests/test_operation_selection.py`: input validation and work-step selection tests.
 - `tests/test_forwarding_cleanup.py`: cleanup and IPv4 forwarding restore tests.
+- `tests/test_wireguard_config.py`: WireGuard config creation (exclusive, mode 0600, unique name in `/etc/wireguard`) and ownership-aware removal.
 - `tests/helpers.py`: loads `action.yml`, runs a step script the way the runner does, and skips or fails (with `REQUIRE_TOOLS=1`) when a required tool is missing.
 - `tests/test_action_metadata.py`: metadata checks (no `${{` in `run` scripts, kebab-case inputs, required inputs, step output references, `Cleanup` with `if: always()`).
 - `tests/test_shellcheck.py`: ShellCheck of every `run` script.
@@ -37,8 +38,13 @@ Run `python -m unittest discover -s tests` for the unit tests (input validation,
 - Inputs use kebab-case (e.g. `ssh-host-ip`). Every `run` step sets `shell: bash`.
 - When you add, change or remove an input in `action.yml`, update the input tables and examples in both `README.md` and `README-ja.md`.
 - Keep host key verification: the SSH host key from `ssh-host-key` is written to `known_hosts`; never disable `StrictHostKeyChecking`.
-- Keep the `Cleanup` step with `if: always()` so the VPN, the WireGuard config, the SSH private key, the SSH config and their temporary directories are removed even on failure.
-- Never read or write `/etc/wireguard/` or `~/.ssh/config`, and never use a fixed interface name such as `wg0`: the action must not overwrite or delete state it did not create. `Cleanup` runs `wg-quick down` only if this invocation brought the interface up (`wg-started`), and removes only paths recorded in this invocation's step outputs.
+- Keep the `Cleanup` step with `if: always()` so the VPN, the WireGuard config, the SSH private key, the SSH config and the SSH temporary directory are removed even on failure.
+- Never touch `~/.ssh/config`, and never use a fixed interface name such as `wg0`: the action must not overwrite or delete state it did not create.
+- The only file the action may create in `/etc/wireguard/` is its own `wgsow<hex>.conf` (the runner's AppArmor profiles only let `wg` and `wg-quick` read configuration there).
+- Create that file exclusively (`set -C`, mode 0600) so an existing file is never overwritten, and never read, modify or delete any other file in `/etc/wireguard/`.
+- Record its path in the `wg-config` step output only after creation succeeded.
+- `Cleanup` removes only a path of exactly the shape `$WG_CONFIG_DIR/wgsow` + 8 lowercase hex + `.conf` (with `WG_CONFIG_DIR` set to `/etc/wireguard` in the step `env:`), and runs `wg-quick down` only if this invocation brought the interface up (`wg-started`).
+- `Cleanup` removes only paths recorded in this invocation's step outputs.
 - Create the SSH private key with `umask 077` inside a `mktemp -d` directory; never write it to a fixed path such as `/tmp/id_rsa`.
 - Failing to install the full `wireguard` package and continuing with `wireguard-tools` only is intentional (container-like runners).
 - Never put keys in the repository or print them to logs; callers pass them through GitHub Secrets.

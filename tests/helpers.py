@@ -30,6 +30,17 @@ def require_tool(testcase, binary, extra_dirs=()):
     testcase.skipTest(f"{binary} is not installed")
 
 
+def fake_bin(root, scripts):
+    """Create executable stand-ins named by `scripts` under root/bin; return that directory."""
+    bin_dir = Path(root) / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, body in scripts.items():
+        script = bin_dir / name
+        script.write_text(f"#!/bin/bash\n{body}\n")
+        script.chmod(0o755)
+    return bin_dir
+
+
 def run_step(name, env, home):
     """Run a step's script like the runner's `shell: bash` does.
 
