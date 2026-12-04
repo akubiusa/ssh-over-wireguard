@@ -245,7 +245,7 @@ jobs:
           if [ -f ~/.ssh/known_hosts ] && grep -F '10.99.0.1' ~/.ssh/known_hosts; then
             fail "known_hosts still has an entry for the test host"
           fi
-          leftovers=$(find /tmp -maxdepth 2 \( -name id_rsa -o -name ssh_config \) 2> /dev/null)
+          leftovers=$(find /tmp -maxdepth 2 \( -name id_rsa -o -name ssh_config \) 2> /dev/null || true)
           [ -z "$leftovers" ] || fail "temporary files were left behind: $leftovers"
           leftovers=$(sudo find /etc/wireguard -maxdepth 1 -name 'wgsow*.conf')
           [ -z "$leftovers" ] || fail "WireGuard configs were left behind: $leftovers"
