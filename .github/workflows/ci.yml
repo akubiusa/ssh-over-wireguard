@@ -124,14 +124,15 @@ jobs:
           AuthorizedKeysFile $peerdir/authorized_keys
           PidFile $peerdir/sshd.pid
           StrictModes no
-          UsePAM no
+          UsePAM yes
+          LogLevel DEBUG1
           PasswordAuthentication no
           PubkeyAuthentication yes
           AllowUsers $USER
           Subsystem sftp internal-sftp
           EOF
           sudo mkdir -p /run/sshd
-          sudo ip netns exec peer /usr/sbin/sshd -f "$peerdir/sshd_config"
+          sudo ip netns exec peer /usr/sbin/sshd -E "$peerdir/sshd.log" -f "$peerdir/sshd_config"
 
           delimiter="EOF_$(openssl rand -hex 8)"
           {
@@ -217,6 +218,12 @@ jobs:
           ssh-host-key: ${{ steps.peer.outputs.wrong-host-key }}
           ssh-port: '2222'
 
+      - name: Show the peer sshd log
+        if: failure()
+        env:
+          PEERDIR: ${{ steps.peer.outputs.peerdir }}
+        run: sudo tail -n 60 "$PEERDIR/sshd.log" || true
+
       - name: Assert results and cleanup
         if: always()
         env:
@@ -256,7 +263,7 @@ jobs:
           sudo ip netns del peer || true
           sudo ip link del vhost 2> /dev/null || true
           if [ -n "$PEERDIR" ]; then
-            for file in host_key host_key.pub authorized_keys sshd_config sshd.pid; do
+            for file in host_key host_key.pub authorized_keys sshd_config sshd.pid sshd.log; do
               sudo rm -f "$PEERDIR/$file"
             done
             sudo rmdir "$PEERDIR" || true
