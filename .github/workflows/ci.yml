@@ -84,7 +84,12 @@ jobs:
             echo "::add-mask::$line"
           done
           cat "$workdir/client_key.pub" | sudo tee "$peerdir/authorized_keys" > /dev/null
-          sudo tee "$peerdir/wgpeer.conf" > /dev/null <<EOF
+          # The runner's AppArmor profiles only let wg and wg-quick read
+          # configuration under /etc/wireguard, so the peer fixture lives there.
+          sudo test ! -e /etc/wireguard/wgpeer.conf
+          sudo mkdir -p /etc/wireguard
+          sudo install -m 600 /dev/null /etc/wireguard/wgpeer.conf
+          sudo tee /etc/wireguard/wgpeer.conf > /dev/null <<EOF
           [Interface]
           PrivateKey = $peer_private
           Address = 10.99.0.1/24
@@ -94,7 +99,6 @@ jobs:
           PublicKey = $(printf '%s' "$client_private" | wg pubkey)
           AllowedIPs = 10.99.0.2/32
           EOF
-          sudo chmod 600 "$peerdir/wgpeer.conf"
           printf 'payload' > "$workdir/upload-source"
 
           sudo ip netns add peer
@@ -106,9 +110,7 @@ jobs:
           sudo ip -n peer link set vpeer up
           sudo ip -n peer link set lo up
 
-          # The runner confines `wg` with AppArmor, which rejects `wg set` reading
-          # a key file; wg-quick is the path the action itself uses.
-          sudo ip netns exec peer wg-quick up "$peerdir/wgpeer.conf" || {
+          sudo ip netns exec peer wg-quick up wgpeer || {
             echo "wg-quick failed in the peer namespace; AppArmor denials:" >&2
             sudo dmesg 2> /dev/null | grep -i 'apparmor="DENIED"' | tail -5 >&2 || true
             exit 1
@@ -250,8 +252,9 @@ jobs:
           sudo ip netns del peer || true
           sudo ip link del vhost 2> /dev/null || true
           if [ -n "$PEERDIR" ]; then
-            for file in host_key host_key.pub wgpeer.conf authorized_keys sshd_config sshd.pid; do
+            for file in host_key host_key.pub authorized_keys sshd_config sshd.pid; do
               sudo rm -f "$PEERDIR/$file"
             done
             sudo rmdir "$PEERDIR" || true
           fi
+          sudo rm -f /etc/wireguard/wgpeer.conf
